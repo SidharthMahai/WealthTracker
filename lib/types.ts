@@ -40,6 +40,7 @@ export type TransactionRecord = {
 };
 
 export type FundSummary = {
+  startDate: string;
   fundId: string;
   name: string;
   category: string;

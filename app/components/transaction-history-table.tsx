@@ -1,9 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Copy } from "lucide-react";
+import { jumpTo, useTableSort } from "./table-sort";
+import { useImperativeHandle, useMemo, useState } from "react";
 import type { DashboardData, FundOption, TransactionRecord } from "@/lib/types";
 
 type TransactionHistoryTableProps = {
+  ref: React.Ref<(fundId: string) => void>;
+  onDuplicate: (transaction: TransactionRecord) => void;
   transactions: TransactionRecord[];
   funds: FundOption[];
   onChanged?: () => Promise<boolean | void> | boolean | void;
@@ -26,6 +30,7 @@ type FundFilterOption = {
 };
 
 export function TransactionHistoryTable({
+  ref, onDuplicate,
   transactions,
   funds,
   onChanged,
@@ -34,7 +39,15 @@ export function TransactionHistoryTable({
   const [search, setSearch] = useState("");
   const [assetTypeFilter, setAssetTypeFilter] = useState("all");
   const [fundFilter, setFundFilter] = useState("all");
-  const [yearFilter, setYearFilter] = useState("all");
+  const [period, setPeriod] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  function setRange(start: string, end: string, shortcut = "") {
+    setPeriod(shortcut);
+    setFrom(start);
+    setTo(end);
+    setMonthFilter("all");
+  }
   const [monthFilter, setMonthFilter] = useState("all");
   const [directionFilter, setDirectionFilter] = useState("all");
   const [entryTypeFilter, setEntryTypeFilter] = useState("all");
@@ -47,19 +60,16 @@ export function TransactionHistoryTable({
   const fundOptions = useMemo(() => {
     const optionMap = new Map<string, FundFilterOption>();
 
-    for (const transaction of transactions) {
-      if (!optionMap.has(transaction.fundName)) {
-        optionMap.set(transaction.fundName, {
-          fundId: transaction.fundId,
-          fundName: transaction.fundName,
-        });
+    for (const fund of funds) {
+      optionMap.set(fund.fundId, { fundId: fund.fundId, fundName: fund.name });
+    }
+    for (const tx of transactions) {
+      if (!optionMap.has(tx.fundId)) {
+        optionMap.set(tx.fundId, { fundId: tx.fundId, fundName: tx.fundName });
       }
     }
-
-    return Array.from(optionMap.values()).sort((left, right) =>
-      left.fundName.localeCompare(right.fundName)
-    );
-  }, [transactions]);
+    return Array.from(optionMap.values()).sort((a, b) => a.fundName.localeCompare(b.fundName));
+  }, [transactions, funds]);
 
   const assetTypeByFundId = useMemo(() => {
     const map = new Map<string, string>();
@@ -69,13 +79,14 @@ export function TransactionHistoryTable({
     return map;
   }, [funds]);
 
-  const yearOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(transactions.map((transaction) => transaction.financialYear.trim()))
-      ).sort((left, right) => right.localeCompare(left)),
-    [transactions]
-  );
+  const yearOptions = useMemo(() => {
+    const years = new Set<number>();
+    for (const tx of transactions) {
+      const [year, month] = tx.transactionDate.split("-").map(Number);
+      if (year && month) years.add(month < 4 ? year - 1 : year);
+    }
+    return [...years].sort((a, b) => b - a);
+  }, [transactions]);
 
   const monthOptions = useMemo(() => {
     const monthKeys = new Set<string>();
@@ -109,9 +120,10 @@ export function TransactionHistoryTable({
       const type = assetTypeByFundId.get(transaction.fundId) ?? "";
       const sameType = assetTypeFilter === "all" || type === assetTypeFilter;
       const sameFund =
-        fundFilter === "all" || transaction.fundName === fundFilter;
+        fundFilter === "all" || transaction.fundId === fundFilter;
       const sameYear =
-        yearFilter === "all" || transaction.financialYear.trim() === yearFilter;
+        (!from || transaction.transactionDate >= from) &&
+        (!to || transaction.transactionDate <= to);
       const sameMonth =
         monthFilter === "all" ||
         getMonthKey(transaction.transactionDate) === monthFilter;
@@ -159,7 +171,7 @@ export function TransactionHistoryTable({
     monthFilter,
     search,
     transactions,
-    yearFilter,
+    from, to,
   ]);
 
   const totals = useMemo(
@@ -324,18 +336,33 @@ export function TransactionHistoryTable({
     }
   }
 
+  useImperativeHandle(ref, () => (fundId) => {
+    resetFilters();
+    setFundFilter(fundId);
+    jumpTo("history");
+  });
+
+  const sort = useTableSort<keyof TransactionRecord>("transactionDate", true);
+  function sortValue(tx: TransactionRecord) {
+    const key = sort.key;
+    if (key === "normalizedAmount" || key === "units") {
+      return tx[key] * (tx.direction === "Redemption" ? -1 : 1);
+    }
+    return tx[key];
+  }
+  const sorted = [...filteredTransactions].sort((a, b) => sort.compare(sortValue(a), sortValue(b)));
+
   function resetFilters() {
     setSearch("");
     setAssetTypeFilter("all");
     setFundFilter("all");
-    setYearFilter("all");
-    setMonthFilter("all");
+    setRange("", "");
     setDirectionFilter("all");
     setEntryTypeFilter("all");
   }
 
   return (
-    <section className="panel table-panel">
+    <section id="history" tabIndex={-1} className="panel table-panel">
       <div className="panel-heading">
         <div>
           <p className="eyebrow">History</p>
@@ -366,7 +393,7 @@ export function TransactionHistoryTable({
           >
             <option value="all">All funds</option>
             {fundOptions.map((fund) => (
-              <option key={fund.fundId} value={fund.fundName}>
+              <option key={fund.fundId} value={fund.fundId}>
                 {fund.fundName}
               </option>
             ))}
@@ -387,25 +414,40 @@ export function TransactionHistoryTable({
         </label>
 
         <label>
-          <span>Financial Year</span>
-          <select
-            value={yearFilter}
-            onChange={(event) => setYearFilter(event.target.value)}
-          >
-            <option value="all">All years</option>
-            {yearOptions.map((year) => (
-              <option key={year} value={year}>
-                {year}
-              </option>
+          <span>FY / AY</span>
+          <select value={period} onChange={event => {
+            const value = event.target.value;
+            const year = Number(value.slice(2));
+            setRange(value ? year + "-04-01" : "", value ? (year + 1) + "-03-31" : "", value);
+          }}>
+            <option value="">{from || to ? "Custom dates" : "All years"}</option>
+            {["FY", "AY"].map(kind => (
+              <optgroup key={kind} label={kind === "FY" ? "Financial year" : "Assessment year"}>
+                {yearOptions.map(year => {
+                  const start = kind === "FY" ? year : year + 1;
+                  return <option key={year} value={kind + year}>{kind} {start}-{String(start + 1).slice(-2)}</option>;
+                })}
+              </optgroup>
             ))}
           </select>
+        </label>
+        <label>
+          <span>From</span>
+          <input type="date" value={from} max={to || undefined} onChange={event => setRange(event.target.value, to)} />
+        </label>
+        <label>
+          <span>To</span>
+          <input type="date" value={to} min={from || undefined} onChange={event => setRange(from, event.target.value)} />
         </label>
 
         <label>
           <span>Month</span>
           <select
             value={monthFilter}
-            onChange={(event) => setMonthFilter(event.target.value)}
+            onChange={(event) => {
+              setRange("", "");
+              setMonthFilter(event.target.value);
+            }}
           >
             <option value="all">All months</option>
             {monthOptions.map((monthKey) => (
@@ -466,6 +508,7 @@ export function TransactionHistoryTable({
         </button>
       </div>
 
+      {from && to && from > to && <p role="alert" className="error-text">From must be on or before To.</p>}
       {error ? <p className="error-text">{error}</p> : null}
       {!error && notice ? <p className="muted">{notice}</p> : null}
 
@@ -473,20 +516,20 @@ export function TransactionHistoryTable({
         <table>
           <thead>
             <tr>
-              <th className="date-col">Date</th>
-              <th className="fy-col">FY</th>
-              <th className="fund-col">Fund</th>
-              <th>Type</th>
-              <th>Direction</th>
-              <th>Amount</th>
-              <th>Units</th>
-              <th>NAV</th>
-              <th className="folio-col">Folio</th>
+              {sort.heading("transactionDate", "Date", "date-col")}
+              {sort.heading("financialYear", "FY", "fy-col")}
+              {sort.heading("fundName", "Fund", "fund-col")}
+              {sort.heading("transactionType", "Type")}
+              {sort.heading("direction", "Direction")}
+              {sort.heading("normalizedAmount", "Amount")}
+              {sort.heading("units", "Units")}
+              {sort.heading("nav", "NAV")}
+              {sort.heading("folioNumber", "Folio", "folio-col")}
               <th>Actions</th>
             </tr>
           </thead>
           <tbody
-            key={`${search}|${assetTypeFilter}|${fundFilter}|${yearFilter}|${monthFilter}|${directionFilter}|${entryTypeFilter}`}
+            key={`${search}|${assetTypeFilter}|${fundFilter}|${from}|${to}|${monthFilter}|${directionFilter}|${entryTypeFilter}`}
           >
             {filteredTransactions.length === 0 ? (
               <tr>
@@ -494,7 +537,7 @@ export function TransactionHistoryTable({
               </tr>
             ) : null}
 
-            {filteredTransactions.map((transaction) => {
+            {sorted.map((transaction) => {
               const isEditing = editingRowId === transaction.rowId && draft;
               const assetType = assetTypeByFundId.get(transaction.fundId) ?? "";
               const unitPrecision = assetType === "mutual fund" ? 3 : 4;
@@ -656,6 +699,13 @@ export function TransactionHistoryTable({
                     >
                       Edit
                     </button>
+                    {assetType === "mutual fund" && transaction.direction === "Contribution" &&
+                      transaction.transactionType.trim().toUpperCase() === "SIP" && (
+                      <button type="button" className="link-button" title="Duplicate SIP"
+                        aria-label="Duplicate SIP" disabled={!!busyRowId} onClick={() => onDuplicate(transaction)}>
+                        <Copy size={15} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="link-button danger-button"

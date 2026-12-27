@@ -1,7 +1,10 @@
 "use client";
 import { useAssets } from "@/app/components/use-assets";
 
-import { startTransition, useEffect, useMemo, useState } from "react";
+import { Pencil, X, History } from "lucide-react";
+import { NavEditor } from "./nav-editor";
+import { useTableSort, jumpTo } from "./table-sort";
+import { useRef, startTransition, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Area,
@@ -22,7 +25,7 @@ import {
 import { AddInvestmentForm } from "@/app/components/add-investment-form";
 import { TransactionHistoryTable } from "@/app/components/transaction-history-table";
 import { NavHistoryChart } from "@/app/components/nav-history-chart";
-import type { DashboardData } from "@/lib/types";
+import type { DashboardData, TransactionRecord, FundSummary } from "@/lib/types";
 
 type PortfolioDashboardProps = {
   dashboard: DashboardData;
@@ -54,7 +57,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
   >("all");
   const [flowFocus, setFlowFocus] = useState<"purchase" | "current">("current");
   const [showNewFundForm, setShowNewFundForm] = useState(false);
-  const [newFundForm, setNewFundForm] = useState({
+  const emptyHolding = {
     name: "",
     category: "",
     assetType: "Mutual Fund",
@@ -64,7 +67,20 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
     startDate: new Date().toISOString().slice(0, 10),
     latestNav: "",
     currentBalance: "",
-  });
+  };
+  const [newFundForm, setNewFundForm] = useState(emptyHolding);
+  const [editingId, setEditingId] = useState("");
+  const [holdingError, setHoldingError] = useState("");
+  const [holdingFilter, setHoldingFilter] = useState("");
+  const [navTarget, setNavTarget] = useState<string | null>(null);
+  const history = useRef<(fundId: string) => void>(null);
+  const duplicate = useRef<(transaction: TransactionRecord) => void>(null);
+  const sort = useTableSort<"name" | "category" | "type" | "units" | "cost" | "value" | "profit" | "returns">("name");
+
+  function showHoldings(type: string) {
+    setHoldingFilter(type);
+    jumpTo("holdings");
+  }
 
   useEffect(() => {
     setCurrentDashboard(dashboard);
@@ -210,70 +226,18 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
     });
   }
 
-  async function updateLatestNavForFund(fund: {
-    fundId: string;
-    name: string;
-    latestNav: number;
-  }) {
-    const navInput = window.prompt(
-      `Update latest NAV for ${fund.name} (INR):`,
-      fund.latestNav ? String(fund.latestNav) : ""
-    );
+  const mutualFunds = activeFundSummaries.filter(f => f.assetType === "Mutual Fund");
 
-    if (navInput === null) {
-      return;
-    }
-
-    const nextNav = Number(navInput);
-    if (!Number.isFinite(nextNav) || nextNav <= 0) {
-      window.alert("Please enter a valid NAV number.");
-      return;
-    }
-
-    const dateDefault = new Date().toISOString().slice(0, 10);
-    const dateInput = window.prompt(
-      "NAV date (YYYY-MM-DD):",
-      dateDefault
-    );
-    if (dateInput === null) {
-      return;
-    }
-
-    try {
-      setRefreshing(true);
-      setRefreshError("");
-      const response = await fetch("/api/funds", {
-        method: "PATCH",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fundId: fund.fundId,
-          latestNav: nextNav,
-          latestNavDate: dateInput || dateDefault,
-        }),
-      });
-
-      const payload = (await response.json()) as {
-        ok?: boolean;
-        error?: string;
-        dashboard?: DashboardData;
-      };
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Unable to update NAV.");
-      }
-
-      if (payload.dashboard) {
-        applyDashboardUpdate(payload.dashboard);
-      } else {
-        await refreshDashboard();
-      }
-    } catch (error) {
-      setRefreshError(
-        error instanceof Error ? error.message : "Unable to update NAV."
-      );
-    } finally {
-      setRefreshing(false);
-    }
+  function openHolding(fund?: FundSummary) {
+    setEditingId(fund?.fundId ?? "");
+    setHoldingError("");
+    setNewFundForm(fund ? {
+      ...emptyHolding, name: fund.name, category: fund.category, assetType: fund.assetType,
+      folioNumber: fund.folioNumber, accountNumber: fund.accountNumber,
+      ifscCode: fund.ifscCode, startDate: fund.startDate,
+    } : emptyHolding);
+    setShowNewFundForm(true);
+    jumpTo("holdings");
   }
 
   async function updateBalanceForBankAccount(fund: {
@@ -351,16 +315,16 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
     finally { setRefreshing(false); }
   }
 
-  async function createFund(event: React.FormEvent<HTMLFormElement>) {
+  async function saveHolding(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
       setRefreshing(true);
       setRefreshError("");
       const response = await fetch("/api/funds", {
-        method: "POST",
+        method: editingId ? "PATCH" : "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(editingId ? { fundId: editingId, details: newFundForm } : {
           ...newFundForm,
           latestNav: newFundForm.latestNav ? Number(newFundForm.latestNav) : undefined,
           currentBalance: newFundForm.currentBalance
@@ -383,21 +347,12 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
         await refreshDashboard();
       }
 
-      setNewFundForm({
-        name: "",
-        category: "",
-        assetType: "Mutual Fund",
-        folioNumber: "",
-        accountNumber: "",
-        ifscCode: "",
-        startDate: new Date().toISOString().slice(0, 10),
-        latestNav: "",
-        currentBalance: "",
-      });
       setShowNewFundForm(false);
+      setEditingId("");
+      setHoldingError("");
     } catch (error) {
-      setRefreshError(
-        error instanceof Error ? error.message : "Unable to create fund."
+      setHoldingError(
+        error instanceof Error ? error.message : "Unable to save holding."
       );
     } finally {
       setRefreshing(false);
@@ -469,18 +424,18 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
       {assetError && <p className="error-text" role="alert">{assetError}</p>}
       <section className="metrics-grid">
         <MetricCard
-          label="Net worth (current)"
+          onSelect={() => showHoldings("")} label="Net worth (current)"
           value={totalNetWorth === null ? "Unavailable" : formatInrCompact(totalNetWorth)}
           detail={totalNetWorth === null ? "Waiting for cash and gold valuation" : formatInrFull(totalNetWorth)}
           tone={netWorthTone}
         />
         <MetricCard
-          label="Mutual funds (purchase)"
+          onSelect={() => showHoldings("Mutual Fund")} label="Mutual funds (purchase)"
           value={formatInrCompact(currentDashboard.metrics.mutualFundPurchaseValue)}
           detail={formatInrFull(currentDashboard.metrics.mutualFundPurchaseValue)}
         />
         <MetricCard
-          label="Mutual funds (current)"
+          onSelect={() => showHoldings("Mutual Fund")} label="Mutual funds (current)"
           value={formatInrCompact(currentDashboard.metrics.mutualFundCurrentValue)}
           detail={
             <>
@@ -489,7 +444,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           }
         />
         <MetricCard
-          label="Mutual funds (profit/loss)"
+          onSelect={() => showHoldings("Mutual Fund")} label="Mutual funds (profit/loss)"
           value={formatInrCompact(currentDashboard.metrics.mutualFundProfitLoss)}
           detail={
             <>
@@ -504,13 +459,13 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           }
         />
         <MetricCard
-          label="Stocks (current)"
+          onSelect={() => showHoldings("Stock")} label="Stocks (current)"
           value={formatInrCompact(currentDashboard.metrics.stockCurrentValue)}
           detail={<><a href="https://finance.yahoo.com/quote/XOM/" target="_blank" rel="noreferrer">XOM · Yahoo Finance</a>{xomPriceUsd != null ? ` · ${formatUsd(xomPriceUsd)} USD/share` : " · USD price unavailable"}</>}
           tone="positive"
         />
         <MetricCard
-          label="Govt schemes (current)"
+          onSelect={() => showHoldings("Govt Scheme")} label="Govt schemes (current)"
           value={formatInrCompact(currentDashboard.metrics.schemeCurrentValue)}
           detail={
             <>
@@ -519,7 +474,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           }
         />
         <MetricCard
-          label="Govt schemes (interest)"
+          onSelect={() => showHoldings("Govt Scheme")} label="Govt schemes (interest)"
           value={formatInrCompact(currentDashboard.metrics.schemeInterestCredited)}
           detail={
             <>
@@ -533,20 +488,20 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
             currentDashboard.metrics.schemeInterestCredited >= 0 ? "positive" : "negative"
           }
         />
-        <MetricCard label="Gold (current)" value={assets?.goldValue != null ? formatInrCompact(assets.goldValue) : "Unavailable"} detail={<><a href="https://ratetoday.co.in/gold/delhi" target="_blank" rel="noreferrer">Delhi 24KT</a>{assets?.rate != null ? ` · ${formatInrFull(assets.rate)}/g` : " · Rate unavailable"}</>} />
+        <MetricCard onSelect={() => showHoldings("Physical Gold")} label="Gold (current)" value={assets?.goldValue != null ? formatInrCompact(assets.goldValue) : "Unavailable"} detail={<><a href="https://ratetoday.co.in/gold/delhi" target="_blank" rel="noreferrer">Delhi 24KT</a>{assets?.rate != null ? ` · ${formatInrFull(assets.rate)}/g` : " · Rate unavailable"}</>} />
         <MetricCard
-          label="Cash in bank (US)"
+          onSelect={() => showHoldings("Bank Account (USD)")} label="Cash in bank (US)"
           value={formatUsd(currentDashboard.fundSummaries
             .filter(fund => fund.assetType === "Bank Account (USD)")
             .reduce((total, fund) => total + (fund.bankBalanceUsd ?? fund.currentUnits), 0))}
         />
         <MetricCard
-          label="Cash in bank (India)"
+          onSelect={() => showHoldings("Bank Account (INR)")} label="Cash in bank (India)"
           value={formatInrCompact(currentDashboard.fundSummaries
             .filter(fund => fund.assetType === "Bank Account (INR)")
             .reduce((total, fund) => total + fund.currentValue, 0))}
         />
-        <MetricCard label="Cash in hand" value={assets ? formatInrCompact(assets.cash) : "—"} />
+        <MetricCard onSelect={() => showHoldings("Cash")} label="Cash in hand" value={assets ? formatInrCompact(assets.cash) : "—"} />
       </section>
 
       <section className="wide-grid">
@@ -785,7 +740,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
 
       {workbookConfigured ? (
         <section className="wide-grid">
-          <AddInvestmentForm
+          <AddInvestmentForm ref={duplicate}
             onAssetsUpdated={refreshAssets}
             funds={currentDashboard.funds}
             onSaved={refreshDashboard}
@@ -991,37 +946,32 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
         </section>
       ) : null}
 
-      <section className="panel table-panel">
+      <section id="holdings" tabIndex={-1} className="panel table-panel">
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Holdings</p>
             <h2>Fund summary</h2>
+            {holdingFilter && <button className="link-button" onClick={() => setHoldingFilter("")}
+              aria-label={"Clear filter: " + holdingFilter}>{holdingFilter} <X size={14} /></button>}
           </div>
           <div className="panel-heading-actions">
-            <p className="muted">
-              Purchase value is recalculated from the transaction history, and current
-              value uses the latest NAV for the remaining units.
-            </p>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => setShowNewFundForm((current) => !current)}
-            >
-              {showNewFundForm ? "Close new holding" : "Add new holding"}
+            {mutualFunds.length > 0 && <button type="button" className="secondary-button"
+              disabled={refreshing || navTarget !== null} onClick={() => setNavTarget("bulk")}>Update NAVs</button>}
+            <button type="button" className="secondary-button" disabled={refreshing}
+              onClick={() => showNewFundForm ? setShowNewFundForm(false) : openHolding()}>
+              {showNewFundForm ? "Cancel" : "Add new holding"}
             </button>
           </div>
         </div>
 
+        {navTarget === "bulk" && <NavEditor funds={mutualFunds} bulk close={() => setNavTarget(null)} saved={applyDashboardUpdate} />}
         {showNewFundForm ? (
-          <form className="panel inset-panel" onSubmit={createFund}>
+          <form className="panel inset-panel" onSubmit={saveHolding}>
             <div className="panel-heading compact-heading">
               <div>
-                <h2>New holding</h2>
+                <h2>{editingId ? "Edit holding" : "New holding"}</h2>
               </div>
-              <p className="muted">
-                Create a fund, folio, or bank account here. Investment transactions
-                still go through the main entry form above.
-              </p>
+              {holdingError && <p role="alert" className="error-text">{holdingError}</p>}
             </div>
 
             <div className="form-grid">
@@ -1037,7 +987,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                 />
               </label>
 
-              {!isNewBankAccount ? (
+              {editingId && newFundForm.assetType === "Stock" ? null : !isNewBankAccount ? (
                 <label>
                   <span>Folio Number</span>
                   <input
@@ -1071,6 +1021,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
               <label>
                 <span>Type</span>
                 <select
+                  disabled={!!editingId}
                   value={newFundForm.assetType}
                   onChange={(event) =>
                     setNewFundForm((current) => ({
@@ -1151,7 +1102,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                 />
               </label>
 
-              {isNewBankAccount ? (
+              {editingId ? null : isNewBankAccount ? (
                 <label>
                   <span>
                     Current Balance {isNewUsdBankAccount ? "(USD)" : "(INR)"}
@@ -1192,14 +1143,14 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
 
             <div className="form-footer">
               <p className="muted">
-                {isNewUsdBankAccount
+                {editingId ? "" : isNewUsdBankAccount
                   ? "USD accounts use live USD to INR conversion for totals."
                   : isNewBankAccount
                     ? "Bank balances are stored as current holdings snapshots."
                     : "This adds the fund master row only."}
               </p>
               <button type="submit" disabled={refreshing}>
-                Create holding
+                {editingId ? "Save changes" : "Create holding"}
               </button>
             </div>
           </form>
@@ -1209,27 +1160,30 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           <table className="holdings-table">
             <thead>
               <tr>
-                <th>Fund</th>
-                <th>Category</th>
-                <th>Type</th>
-                <th>Balance / Units</th>
-                <th>Purchase Value</th>
-                <th className="current-value-col">Current Value</th>
-                <th className="profit-col">Profit or Loss</th>
-                <th>Return</th>
-                <th>Update</th>
+                {sort.heading("name", "Fund")}
+                {sort.heading("category", "Category")}
+                {sort.heading("type", "Type")}
+                {sort.heading("units", "Balance / Units")}
+                {sort.heading("cost", "Purchase Value")}
+                {sort.heading("value", "Current Value", "current-value-col")}
+                {sort.heading("profit", "Profit or Loss", "profit-col")}
+                {sort.heading("returns", "Return")}
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {[
-                { name: "Cash in hand", row: <tr key="cash-in-hand">
+                { name: "Cash in hand", category: "Cash", type: "Cash", units: assets?.cash ?? null,
+                  cost: null, value: assets?.cash ?? null, profit: null, returns: null, row: <tr key="cash-in-hand">
                 <td><strong>Cash in hand</strong></td><td>Cash</td><td>Cash</td>
                 <td className="numeric-cell">{assets ? formatInrFull(assets.cash) : "—"}</td><td>—</td>
                 <td className="numeric-cell current-value-col">{assets ? formatInrFull(assets.cash) : "—"}</td>
                 <td>—</td><td>—</td><td className="actions-cell"><button type="button" className="link-button" onClick={editCash} disabled={!assets}>Edit balance</button></td>
               </tr> },
               ...(assets?.gold.map((item, index) => ({
-                name: `Gold · ${item.karat} KT`,
+                name: `Gold · ${item.karat} KT`, category: "Gold", type: "Physical Gold",
+                units: item.grams, cost: null, profit: null, returns: null,
+                value: assets.rate === null ? null : item.grams * item.karat / 24 * assets.rate,
                 row: <tr key={`gold-${index}`}>
                   <td><strong>Gold · {item.karat} KT</strong><span className="subtle-line">{item.acquisition} · {item.date}</span></td>
                   <td>Gold</td><td>Physical Gold</td><td className="numeric-cell">{item.grams} g</td><td>—</td>
@@ -1237,10 +1191,19 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                 </tr>
               })) ?? []),
               ...activeFundSummaries.map((fund) => ({
-                name: fund.name,
+                name: fund.name, category: fund.category, type: fund.assetType,
+                units: fund.currentUnits, value: fund.currentValue,
+                cost: hasReturns(fund) ? fund.totalInvested : null,
+                profit: hasReturns(fund) ? fund.profitLoss : null,
+                returns: hasReturns(fund) ? fund.absoluteReturn : null,
                 row: <tr key={fund.fundId}>
                   <td>
-                    <strong>{fund.name}</strong>
+                    {fund.assetType.startsWith("Bank Account") ? <strong>{fund.name}</strong> : (
+                      <button className="history-link" type="button" title="View transactions"
+                        onClick={() => history.current?.(fund.fundId)}>
+                        {fund.name} <History size={15} />
+                      </button>
+                    )}
                     {fund.accountNumber ? (
                       <span className="subtle-line">A/C {fund.accountNumber}</span>
                     ) : fund.folioNumber ? (
@@ -1277,12 +1240,18 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                       <span className="subtle-line nav-meta">
                         Balance {formatInrFull(fund.currentUnits)}
                       </span>
-                    ) : fund.assetType === "Mutual Fund" && fund.latestNav ? (
+                    ) : fund.assetType === "Mutual Fund" ? (
                       <span className="subtle-line nav-meta">
-                        NAV {formatNavInr(fund.latestNav)}
+                        NAV {fund.latestNav.toFixed(4)}
+                        <button type="button" className="plain-icon" title="Edit NAV" aria-label={"Edit NAV for " + fund.name}
+                          disabled={refreshing || navTarget !== null} onClick={() => setNavTarget(fund.fundId)}>
+                          <Pencil size={14} />
+                        </button>
                         {fund.latestNavDate ? ` (${fund.latestNavDate})` : ""}
                       </span>
                     ) : null}
+                    {navTarget === fund.fundId && <NavEditor funds={[fund]} bulk={false}
+                      saved={applyDashboardUpdate} close={() => setNavTarget(null)} />}
                   </td>
                   <td
                     className={`numeric-cell profit-col ${
@@ -1305,15 +1274,6 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                   <td className="actions-cell">
                     {/\bnps\b|national pension/i.test(fund.name) ? (
                       <button type="button" className="link-button" onClick={() => editNpsValue(fund)} disabled={refreshing}>Edit current value</button>
-                    ) : fund.assetType === "Mutual Fund" ? (
-                      <button
-                        type="button"
-                        className="link-button"
-                        onClick={() => updateLatestNavForFund(fund)}
-                        disabled={refreshing}
-                      >
-                        Edit NAV
-                      </button>
                     ) : fund.assetType.startsWith("Bank Account") ? (
                       <button
                         type="button"
@@ -1323,21 +1283,26 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                       >
                         Edit balance
                       </button>
-                    ) : (
-                      "—"
-                    )}
+                    ) : null}
+                    <button type="button" className="link-button" title="Edit details" aria-label={"Edit details for " + fund.name}
+                      disabled={refreshing} onClick={() => openHolding(fund)}>
+                      <Pencil size={15} />
+                    </button>
                   </td>
                 </tr>
               }))
-              ].sort((left, right) => left.name.localeCompare(right.name, "en", { sensitivity: "base", numeric: true }))
+              ].filter(holding => !holdingFilter || holding.type === holdingFilter)
+                .sort((a, b) => sort.compare(a[sort.key], b[sort.key]))
                 .map(holding => holding.row)}
+              <tr className="empty-holdings"><td colSpan={9}>No matching holdings.</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
       {workbookConfigured ? (
-        <TransactionHistoryTable
+        <TransactionHistoryTable ref={history}
+          onDuplicate={tx => duplicate.current?.(tx)}
           transactions={currentDashboard.transactions}
           funds={currentDashboard.funds}
           onChanged={refreshDashboard}
@@ -1349,11 +1314,13 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
 }
 
 function MetricCard({
+  onSelect,
   label,
   value,
   detail,
   tone = "neutral",
 }: {
+  onSelect: () => void;
   label: string;
   value: string;
   detail?: React.ReactNode;
@@ -1361,7 +1328,7 @@ function MetricCard({
 }) {
   return (
     <article className={`metric-card metric-${tone}`}>
-      <p>{label}</p>
+      <p><button type="button" className="metric-trigger" onClick={onSelect}>{label}</button></p>
       <h2>{value}</h2>
       {detail ? <span className="metric-detail">{detail}</span> : null}
     </article>
@@ -1401,6 +1368,10 @@ function formatUnitsValue(value: number, assetType = "") {
     maximumFractionDigits: decimals,
     minimumFractionDigits: 0,
   }).format(truncated);
+}
+
+function hasReturns(fund: FundSummary) {
+  return fund.assetType !== "Stock" && !fund.assetType.startsWith("Bank Account");
 }
 
 function hasOpenPosition(fund: DashboardData["fundSummaries"][number]) {

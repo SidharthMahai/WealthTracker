@@ -1,9 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import type { DashboardData, FundOption } from "@/lib/types";
+import { jumpTo } from "./table-sort";
+import { useImperativeHandle, useMemo, useState } from "react";
+import type { DashboardData, FundOption, TransactionRecord } from "@/lib/types";
 
 type AddInvestmentFormProps = {
+  ref: React.Ref<(transaction: TransactionRecord) => void>;
   onAssetsUpdated?: () => Promise<void>;
   funds: FundOption[];
   onSaved?: () => Promise<boolean | void> | boolean | void;
@@ -11,6 +13,7 @@ type AddInvestmentFormProps = {
 };
 
 export function AddInvestmentForm({
+  ref,
   funds,
   onSaved,
   onDashboardUpdated,
@@ -53,6 +56,26 @@ export function AddInvestmentForm({
     options.push({ label: "Redemption", value: "Redemption" });
     return options;
   }, [isGovtScheme, isMutualFund, isGold]);
+
+  useImperativeHandle(ref, () => (transaction) => {
+    if (isSubmitting) return;
+    if ((form.amountInvested || form.units || form.nav || form.currentNav) &&
+        !window.confirm("Replace the unsaved transaction with this SIP?")) return;
+    const [year, month, day] = transaction.transactionDate.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const next = new Date(Date.UTC(year, month, Math.min(day, lastDay)));
+    setForm({
+      transactionDate: Number.isFinite(next.getTime()) ? next.toISOString().slice(0, 10) : today,
+      fundId: transaction.fundId,
+      transactionType: "SIP",
+      direction: "Contribution",
+      amountInvested: String(transaction.normalizedAmount),
+      units: "", nav: "", currentNav: "",
+    });
+    setError("");
+    setNotice("");
+    jumpTo("transaction-entry");
+  });
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -148,7 +171,7 @@ export function AddInvestmentForm({
   }
 
   return (
-    <form className="panel form-panel" onSubmit={handleSubmit}>
+    <form id="transaction-entry" tabIndex={-1} className="panel form-panel" onSubmit={handleSubmit}>
       <div className="panel-heading">
         <div>
           <h2>Add new transaction</h2>
@@ -296,7 +319,7 @@ export function AddInvestmentForm({
                 return next;
               });
             }}
-            placeholder="Optional"
+            placeholder={isMutualFund ? "Transaction NAV" : "Optional"}
             required={isMutualFund}
           />
         </label>

@@ -41,8 +41,8 @@ type TransactionInput = z.infer<typeof transactionSchema>;
 
 const updateNavSchema = z.object({
   fundId: z.string().min(1),
-  latestNav: z.number().positive(),
-  latestNavDate: z.string().min(1),
+  latestNav: z.number().finite().min(0.0001),
+  latestNavDate: z.string().date(),
 });
 
 const updateBankBalanceSchema = z.object({
@@ -263,31 +263,86 @@ export async function deleteTransaction(rowId: string) {
   };
 }
 
-export async function updateFundLatestNav(input: {
-  fundId: string;
-  latestNav: number;
-  latestNavDate: string;
-}) {
+function validateHolding(parsed: z.infer<typeof newFundSchema>, funds: FundRecord[]) {
+  const isInrBank = parsed.assetType === "Bank Account (INR)";
+  const isUsdBank = parsed.assetType === "Bank Account (USD)";
+
+  if (
+    funds.some(
+      (fund) =>
+        fund.name.trim().toLowerCase() === parsed.name.toLowerCase() &&
+        (isInrBank || isUsdBank
+          ? fund.accountNumber.trim().toLowerCase() === parsed.accountNumber.toLowerCase()
+          : fund.folioNumber.trim().toLowerCase() === parsed.folioNumber.toLowerCase())
+    )
+  ) {
+    throw new Error(
+      isInrBank || isUsdBank
+        ? "A bank account with this name and account number already exists."
+        : "A fund with this name and folio already exists."
+    );
+  }
+
+  if (!isInrBank && !isUsdBank && parsed.accountNumber) {
+    throw new Error("Account number is only supported for bank accounts.");
+  }
+
+  if (!isInrBank && parsed.ifscCode) {
+    throw new Error("IFSC code is only supported for Indian bank accounts.");
+  }
+
+  if ((isInrBank || isUsdBank) && !parsed.accountNumber) {
+    throw new Error("Please enter the bank account number.");
+  }
+
+  if (isInrBank && !parsed.ifscCode) {
+    throw new Error("Please enter the IFSC code.");
+  }
+}
+
+const detailsSchema = newFundSchema.omit({ latestNav: true, currentBalance: true }).extend({
+  startDate: z.string().date(),
+});
+
+export async function updateHoldings(input: unknown) {
+  const change = z.union([
+    z.object({ fundId: z.string().min(1), details: detailsSchema }),
+    z.object({ navUpdates: z.array(updateNavSchema).nonempty() }),
+  ]).parse(input);
   const workbookContext = await getWorkbookContextOrThrow(DEFAULT_WORKBOOK_PATH);
   const workbookPath = workbookContext.localPath;
-  const parsed = updateNavSchema.parse(input);
-
   const { workbook, funds, transactions } = readPortfolioWorkbook(workbookPath, true);
-  if (!workbook) {
-    throw new Error("Workbook could not be opened.");
-  }
+  if (!workbook) throw new Error("Workbook could not be opened.");
 
-  const fund = getFundOrThrow(funds, parsed.fundId);
-  const assetType = (fund.assetType || "").toLowerCase();
-  if (assetType === "stock") {
-    throw new Error("Stocks use live quotes. Update not supported here.");
+  if ("details" in change) {
+    const fund = getFundOrThrow(funds, change.fundId);
+    const details = change.details;
+    if (details.assetType !== fund.assetType) throw new Error("Holding type cannot change.");
+    validateHolding(details, funds.filter(other => other !== fund));
+    Object.assign(fund, details, { ifscCode: details.ifscCode.toUpperCase() });
+    for (const transaction of transactions) {
+      if (transaction.fundId !== fund.fundId) continue;
+      transaction.fundName = fund.name;
+      transaction.folioNumber = fund.folioNumber;
+    }
+  } else {
+    const seen = new Set<string>();
+    for (const update of change.navUpdates) {
+      const fund = getFundOrThrow(funds, update.fundId);
+      if (seen.has(fund.fundId)) throw new Error("Duplicate NAV update.");
+      seen.add(fund.fundId);
+      if (fund.assetType.toLowerCase() !== "mutual fund") {
+        throw new Error("Only mutual funds support manual NAV updates.");
+      }
+      fund.latestNav = roundToFour(update.latestNav);
+      fund.latestNavDate = update.latestNavDate;
+      if (fund.currentUnits && !transactions.some(tx => tx.fundId === fund.fundId)) {
+        fund.currentValue = roundToTwo(fund.currentUnits * fund.latestNav);
+        fund.profitLoss = roundToTwo(fund.currentValue - fund.holdingCost);
+        fund.absoluteReturn = fund.holdingCost ? fund.profitLoss / fund.holdingCost : 0;
+      }
+    }
   }
-  if (assetType !== "mutual fund") {
-    throw new Error("Only mutual funds support manual NAV updates right now.");
-  }
-
-  fund.latestNav = roundToTwo(parsed.latestNav);
-  fund.latestNavDate = parsed.latestNavDate;
 
   writePortfolioWorkbook(workbookPath, workbook, funds, transactions);
   await persistWorkbookIfBlob(workbookContext);
@@ -295,14 +350,7 @@ export async function updateFundLatestNav(input: {
   const { funds: hydratedFunds, stockQuotesByFundId, usdBankQuotesByFundId } =
     await hydrateFundsWithLiveMarketData(funds);
   return {
-    fundId: fund.fundId,
-    dashboard: buildDashboardSnapshot(
-      workbookContext,
-      hydratedFunds,
-      transactions,
-      stockQuotesByFundId,
-      usdBankQuotesByFundId
-    ),
+    dashboard: buildDashboardSnapshot(workbookContext, hydratedFunds, transactions, stockQuotesByFundId, usdBankQuotesByFundId),
   };
 }
 
@@ -386,45 +434,13 @@ export async function addFund(input: NewFundInput) {
     throw new Error("Workbook could not be opened.");
   }
 
+  validateHolding(parsed, funds);
   const isInrBank = parsed.assetType === "Bank Account (INR)";
   const isUsdBank = parsed.assetType === "Bank Account (USD)";
-
-  if (
-    funds.some(
-      (fund) =>
-        fund.name.trim().toLowerCase() === parsed.name.toLowerCase() &&
-        (isInrBank || isUsdBank
-          ? fund.accountNumber.trim().toLowerCase() === parsed.accountNumber.toLowerCase()
-          : fund.folioNumber.trim().toLowerCase() === parsed.folioNumber.toLowerCase())
-    )
-  ) {
-    throw new Error(
-      isInrBank || isUsdBank
-        ? "A bank account with this name and account number already exists."
-        : "A fund with this name and folio already exists."
-    );
-  }
-
   const currentBalance = roundToTwo(parsed.currentBalance ?? 0);
 
   if ((isInrBank || isUsdBank) && currentBalance <= 0) {
     throw new Error("Please enter the current balance for the bank account.");
-  }
-
-  if (!isInrBank && !isUsdBank && parsed.accountNumber) {
-    throw new Error("Account number is only supported for bank accounts.");
-  }
-
-  if (!isInrBank && parsed.ifscCode) {
-    throw new Error("IFSC code is only supported for Indian bank accounts.");
-  }
-
-  if ((isInrBank || isUsdBank) && !parsed.accountNumber) {
-    throw new Error("Please enter the bank account number.");
-  }
-
-  if (isInrBank && !parsed.ifscCode) {
-    throw new Error("Please enter the IFSC code.");
   }
 
   let latestNav = isInrBank ? 1 : parsed.latestNav ?? 0;
@@ -641,7 +657,7 @@ function buildDashboardSnapshot(
       .filter((fund) => !(fund.assetType || "").toLowerCase().startsWith("bank account"))
       .map((fund) => ({
       fundId: fund.fundId,
-      name: fund.name,
+      name: fund.folioNumber ? fund.name + " / " + fund.folioNumber : fund.name,
       assetType: fund.assetType,
     })),
     fundSummaries,
@@ -738,7 +754,7 @@ function applyNavUpdateFromTransaction(
 
   const currentNav = input?.currentNav ?? 0;
   if (Number.isFinite(currentNav) && currentNav > 0) {
-    fund.latestNav = roundToTwo(currentNav);
+    fund.latestNav = roundToFour(currentNav);
     fund.latestNavDate = new Date().toISOString().slice(0, 10);
     return;
   }
@@ -754,7 +770,7 @@ function applyNavUpdateFromTransaction(
   }
 
   if (shouldReplaceLatestNav(fund.latestNavDate, txDate)) {
-    fund.latestNav = roundToTwo(nav);
+    fund.latestNav = roundToFour(nav);
     fund.latestNavDate = txDate;
   }
 }
@@ -1191,6 +1207,7 @@ function buildFundSummaries(
           folioNumber: fund.folioNumber,
           accountNumber: fund.accountNumber,
           ifscCode: fund.ifscCode,
+          startDate: fund.startDate,
           statementDate: fund.statementDate,
           latestNavDate: fund.latestNavDate,
           currentUnits: fund.currentUnits,
@@ -1245,6 +1262,7 @@ function buildFundSummaries(
         folioNumber: fund.folioNumber,
         accountNumber: fund.accountNumber,
         ifscCode: fund.ifscCode,
+        startDate: fund.startDate,
         statementDate: fund.statementDate,
         latestNavDate: fund.latestNavDate,
         currentUnits: roundUnitsByAssetType(currentUnits, unitAssetType),

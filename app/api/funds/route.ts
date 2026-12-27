@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { addFund, updateBankAccountBalance, updateFundLatestNav, updateNpsCurrentValue } from "@/lib/portfolio";
+import { addFund, updateBankAccountBalance, updateHoldings, updateNpsCurrentValue } from "@/lib/portfolio";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,12 +23,19 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const payload = (await request.json()) as {
+      details?: unknown;
+      navUpdates?: unknown;
       fundId?: string;
       latestNav?: number;
       latestNavDate?: string;
       currentBalance?: number;
       currentValue?: number;
     };
+
+    if (payload.details !== undefined || payload.navUpdates !== undefined) {
+      const result = await updateHoldings(payload);
+      return NextResponse.json({ ok: true, ...result }, { headers: { "Cache-Control": "no-store" } });
+    }
 
     if (!payload.fundId) {
       return NextResponse.json({ error: "Fund ID is required." }, { status: 400 });
@@ -42,11 +49,11 @@ export async function PATCH(request: Request) {
             fundId: payload.fundId,
             currentBalance: Number(payload.currentBalance),
           })
-        : await updateFundLatestNav({
+        : await updateHoldings({ navUpdates: [{
             fundId: payload.fundId,
             latestNav: Number(payload.latestNav),
             latestNavDate: payload.latestNavDate || new Date().toISOString().slice(0, 10),
-          });
+          }] });
 
     return NextResponse.json(
       { ok: true, ...result },

@@ -666,6 +666,57 @@ td select {
   color: var(--negative);
 }
 
+.metric-card { position: relative; }
+.metric-card:hover { border-color: var(--accent); }
+.metric-trigger, .history-link, .plain-icon, .sort-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+.metric-trigger::after { content: ""; position: absolute; inset: 0; }
+.metric-card a { position: relative; z-index: 1; }
+.history-link, .plain-icon, th[aria-sort], .sort-button:hover { color: var(--accent); }
+.history-link { font-weight: 650; min-width: 9rem; overflow-wrap: anywhere; }
+.history-link:hover, .metric-trigger:hover { text-decoration: underline; }
+.plain-icon { padding: 5px; }
+.sort-button { display: inline-flex; gap: 5px; align-items: center; text-transform: inherit; }
+.sort-button svg { flex: none; }
+.link-button svg, .history-link svg, .plain-icon svg { vertical-align: middle; }
+.empty-holdings:not(:only-child) { display: none; }
+#holdings, #history, #transaction-entry { scroll-margin-top: 1rem; }
+#holdings dialog {
+  width: min(34rem, 94vw);
+  max-height: 85dvh;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-strong);
+}
+#holdings dialog::backdrop { background: #10182080; }
+.nav-editor { display: grid; gap: 12px; margin-top: 10px; }
+.nav-editor label, .nav-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.nav-editor label span { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.nav-editor input {
+  width: 10rem;
+  padding: 8px;
+  color: var(--text);
+  background: var(--panel-strong);
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+}
+.nav-actions { position: sticky; bottom: 0; background: var(--panel-strong); padding: 6px 0; }
+.nav-actions button:last-child { background: var(--accent); color: var(--panel-strong); }
+.nav-actions button:disabled { opacity: .55; cursor: default; }
 .table-scroll {
   overflow-x: auto;
 }
