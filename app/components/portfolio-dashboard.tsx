@@ -951,7 +951,7 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           <div>
             <p className="eyebrow">Holdings</p>
             <h2>Fund summary</h2>
-            {holdingFilter && <button className="link-button" onClick={() => setHoldingFilter("")}
+            {holdingFilter && !["Mutual Fund", "Banks"].includes(holdingFilter) && <button className="link-button" onClick={() => setHoldingFilter("")}
               aria-label={"Clear filter: " + holdingFilter}>{holdingFilter} <X size={14} /></button>}
           </div>
           <div className="panel-heading-actions">
@@ -964,6 +964,13 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
           </div>
         </div>
 
+        <div className="toggle-group holding-filters" role="group" aria-label="Filter holdings">
+          {[["", "All"], ["Mutual Fund", "Mutual funds"], ["Banks", "Banks"]].map(([type, label]) => (
+            <button type="button" key={type} aria-pressed={holdingFilter === type}
+              className={`toggle-pill ${holdingFilter === type ? "active" : ""}`}
+              onClick={() => setHoldingFilter(type)}>{label}</button>
+          ))}
+        </div>
         {navTarget === "bulk" && <NavEditor funds={mutualFunds} bulk close={() => setNavTarget(null)} saved={applyDashboardUpdate} />}
         {showNewFundForm ? (
           <form className="panel inset-panel" onSubmit={saveHolding}>
@@ -1291,7 +1298,9 @@ export function PortfolioDashboard({ dashboard }: PortfolioDashboardProps) {
                   </td>
                 </tr>
               }))
-              ].filter(holding => !holdingFilter || holding.type === holdingFilter)
+              ].filter(holding => holdingFilter === "Banks"
+                ? holding.type.startsWith("Bank Account")
+                : !holdingFilter || holding.type === holdingFilter)
                 .sort((a, b) => sort.compare(a[sort.key], b[sort.key]))
                 .map(holding => holding.row)}
               <tr className="empty-holdings"><td colSpan={9}>No matching holdings.</td></tr>

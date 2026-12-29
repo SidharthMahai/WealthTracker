@@ -128,30 +128,82 @@ export async function getDashboardData(): Promise<DashboardData> {
 }
 
 export async function addTransaction(input: NewTransactionInput) {
+  const { entries, dashboard } = await saveTransactions([transactionSchema.parse(input)]);
+  return { ...entries[0], dashboard };
+}
+
+export async function addTransactions(input: unknown) {
+  const schema = transactionSchema.extend({
+    transactionDate: z.string().date(),
+    transactionType: z.enum(["Purchase", "SIP", "Redemption", "Interest Credited"]),
+    amountInvested: z.number().finite().min(0.01),
+    nav: z.number().finite().min(0.0001).optional(),
+    currentNav: z.number().finite().min(0.0001).optional(),
+    units: z.number().finite().positive().optional(),
+  });
+  const rows = z.array(schema).min(1).max(100).safeParse(input);
+  if (!rows.success) {
+    const issue = rows.error.issues[0];
+    throw new Error(typeof issue.path[0] === "number"
+      ? `Row ${issue.path[0] + 1}: invalid ${issue.path[1]}.`
+      : "Enter between 1 and 100 transactions.");
+  }
+  return saveTransactions(rows.data, true);
+}
+
+async function saveTransactions(inputs: TransactionInput[], bulk = false) {
   const workbookContext = await getWorkbookContextOrThrow(DEFAULT_WORKBOOK_PATH);
   const workbookPath = workbookContext.localPath;
-  const parsed = transactionSchema.parse(input);
   const { workbook, funds, transactions } = readPortfolioWorkbook(workbookPath, true);
 
   if (!workbook) {
     throw new Error("Workbook could not be opened.");
   }
 
-  const selectedFund = getFundOrThrow(funds, parsed.fundId);
-  const newEntryId = getNextEntryId(transactions);
-  const newRowId = getNextRowId(transactions);
-  const newTransaction = buildTransactionRecord({
-    rowId: newRowId,
-    entryId: newEntryId,
-    existingTransaction: null,
-    selectedFund,
-    input: parsed,
+  const currentNavs = new Map<string, number>();
+  const entries = inputs.map((input, index) => {
+    const selectedFund = funds.find(f => f.fundId === input.fundId);
+    const row = "Row " + (index + 1) + ": ";
+    if (!selectedFund || isBankAccountAssetType(selectedFund.assetType)) {
+      throw new Error(row + "Select an investment holding.");
+    }
+    if (bulk) {
+      const mf = selectedFund.assetType === "Mutual Fund";
+      const scheme = selectedFund.assetType === "Govt Scheme";
+      if ((!mf && (input.transactionType === "SIP" || input.currentNav)) ||
+          (!scheme && input.transactionType === "Interest Credited")) {
+        throw new Error(row + "Invalid transaction type or current NAV for this asset.");
+      }
+      input.direction = input.transactionType === "Redemption" ? "Redemption" : "Contribution";
+      if (mf) {
+        if (!input.nav) throw new Error(row + "Enter the transaction NAV.");
+        input.nav = roundToFour(input.nav);
+        input.units = undefined;
+      }
+      if (input.currentNav) {
+        const nav = roundToFour(input.currentNav);
+        if (currentNavs.has(input.fundId) && currentNavs.get(input.fundId) !== nav) {
+          throw new Error(row + "Use one current NAV per folio.");
+        }
+        currentNavs.set(input.fundId, nav);
+      }
+    }
+    const entryId = getNextEntryId(transactions);
+    const rowId = getNextRowId(transactions);
+    const record = buildTransactionRecord({ rowId, entryId, existingTransaction: null, selectedFund, input });
+    if (bulk && !record.units) throw new Error(row + "Enter units or a valid NAV.");
+    transactions.push(record);
+    applyNavUpdateFromTransaction(selectedFund, record, input);
+    return { entryId, rowId };
   });
-  applyNavUpdateFromTransaction(selectedFund, newTransaction, parsed);
-
-  const updatedTransactions = [...transactions, newTransaction];
+  // An explicit current quote wins even when later rows contain today's purchases.
+  for (const [fundId, nav] of currentNavs) {
+    const fund = getFundOrThrow(funds, fundId);
+    fund.latestNav = nav;
+    fund.latestNavDate = new Date().toISOString().slice(0, 10);
+  }
   const balancedTransactions = computeBalanceUnits(
-    updatedTransactions,
+    transactions,
     new Map(funds.map((fund) => [fund.fundId, fund]))
   );
   writePortfolioWorkbook(workbookPath, workbook, funds, balancedTransactions);
@@ -160,8 +212,7 @@ export async function addTransaction(input: NewTransactionInput) {
   const { funds: hydratedFunds, stockQuotesByFundId, usdBankQuotesByFundId } =
     await hydrateFundsWithLiveMarketData(funds);
   return {
-    entryId: newEntryId,
-    rowId: newRowId,
+    entries,
     dashboard: buildDashboardSnapshot(
       workbookContext,
       hydratedFunds,

@@ -1,6 +1,7 @@
 "use client";
 
 import { jumpTo } from "./table-sort";
+import { BulkTransactions } from "./bulk-transactions";
 import { useImperativeHandle, useMemo, useState } from "react";
 import type { DashboardData, FundOption, TransactionRecord } from "@/lib/types";
 
@@ -31,6 +32,7 @@ export function AddInvestmentForm({
     currentNav: "",
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [bulk, setBulk] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [karat, setKarat] = useState("22");
@@ -74,6 +76,7 @@ export function AddInvestmentForm({
     });
     setError("");
     setNotice("");
+    setBulk(false);
     jumpTo("transaction-entry");
   });
 
@@ -171,16 +174,24 @@ export function AddInvestmentForm({
   }
 
   return (
-    <form id="transaction-entry" tabIndex={-1} className="panel form-panel" onSubmit={handleSubmit}>
+    <section id="transaction-entry" tabIndex={-1} className="panel form-panel">
       <div className="panel-heading">
         <div>
           <h2>Add new transaction</h2>
         </div>
-        <p className="muted">
-          Add investments, interest, redemptions, or gold purchases and gifts.
-        </p>
+        <div className="toggle-group" role="group" aria-label="Transaction entry mode">
+          {["Single", "Bulk entry"].map((label, index) => (
+            <button key={label} type="button" disabled={isSubmitting}
+              className={`toggle-pill ${bulk === Boolean(index) ? "active" : ""}`}
+              aria-pressed={bulk === Boolean(index)} onClick={() => setBulk(Boolean(index))}>{label}</button>
+          ))}
+        </div>
       </div>
-
+      <div hidden={!bulk}>
+        <BulkTransactions funds={funds} busy={isSubmitting} setBusy={setIsSubmitting}
+          saved={onDashboardUpdated} refresh={onSaved} />
+      </div>
+      <form hidden={bulk} onSubmit={handleSubmit}>
       <div className="form-grid">
         <label>
           <span>Date</span>
@@ -347,7 +358,8 @@ export function AddInvestmentForm({
           Save entry
         </button>
       </div>
-    </form>
+      </form>
+    </section>
   );
 }
 

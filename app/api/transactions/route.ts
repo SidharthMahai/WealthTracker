@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   addTransaction,
+  addTransactions,
   deleteTransaction,
   updateTransaction,
 } from "@/lib/portfolio";
@@ -13,7 +14,9 @@ export const fetchCache = "force-no-store";
 export async function POST(request: Request) {
   try {
     const payload = await request.json();
-    const result = await addTransaction(payload);
+    const result = payload.transactions !== undefined
+      ? await addTransactions(payload.transactions)
+      : await addTransaction(payload);
     return NextResponse.json(
       { ok: true, ...result },
       { status: 201, headers: { "Cache-Control": "no-store" } }

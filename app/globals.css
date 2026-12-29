@@ -516,7 +516,26 @@ code {
 .form-panel {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
+
+.holding-filters { margin-bottom: 16px; }
+.bulk-grid { min-width: 0; border: none; margin: 0; padding: 0; }
+.bulk-grid table { min-width: 1120px; table-layout: fixed; }
+.bulk-grid th, .bulk-grid td { padding: 10px 5px; }
+.bulk-grid th:first-child { width: 34px; }
+.bulk-grid th:nth-child(2) { width: 155px; }
+.bulk-grid th:nth-child(3) { width: 240px; }
+.bulk-grid th:nth-child(4) { width: 160px; }
+.bulk-grid th:last-child { width: 92px; }
+.bulk-grid input, .bulk-grid select { padding: 10px 6px; border-radius: 6px; }
+.bulk-grid input:read-only { color: var(--muted); }
+.bulk-actions, .bulk-actions .secondary-button {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.bulk-actions { margin-top: 16px; justify-content: space-between; }
+.bulk-actions .form-footer { margin: 0; }
+.bulk-grid button:disabled { cursor: default; opacity: .55; }
 
 .form-grid {
   display: grid;
